@@ -184,10 +184,14 @@ function vowelHint(word) {
 }
 
 export function makeQuestion(section, selectedOffset, typed = false) {
-  if (typed && selectedOffset === undefined && section.keywords?.length > 1) {
+  const noteStart = typed ? section.text.search(reviewNotes) : -1;
+  const textEnd = noteStart < 0 ? section.text.length : noteStart;
+  const inBody = ({ offset, word }) => offset + word.length <= textEnd;
+  const keywords = typed && selectedOffset === undefined ? section.keywords?.filter(inBody) ?? [] : [];
+  if (keywords.length > 1) {
     let cursor = 0;
     const blanks = [];
-    for (const { offset, word } of [...section.keywords].sort((a, b) => a.offset - b.offset)) {
+    for (const { offset, word } of keywords.sort((a, b) => a.offset - b.offset)) {
       if (offset < cursor) continue;
       blanks.push({ before: section.text.slice(cursor, offset), hint: maskedWord(word), answer: word });
       cursor = offset + word.length;
@@ -196,11 +200,12 @@ export function makeQuestion(section, selectedOffset, typed = false) {
     hardBlank.hint = vowelHint(hardBlank.answer);
     return { id: crypto.randomUUID(), blanks, after: section.text.slice(cursor), attempts: {}, winner: null };
   }
-  const words = getWords(section.text);
+  const words = getWords(section.text.slice(0, textEnd));
   const candidates = words.filter(item => [...item.word].length >= 3);
   const choices = candidates.length ? candidates : words;
   const selected = selectedOffset === undefined
-    ? (typed ? section.keywords?.[0] : undefined) ?? section.keyword ?? choices[Math.floor(Math.random() * choices.length)]
+    ? keywords[0] ?? (section.keyword && inBody(section.keyword) ? section.keyword : undefined) ??
+      choices[Math.floor(Math.random() * choices.length)]
     : words.find(item => item.offset === selectedOffset);
   if (!selected) fail('กรุณาเลือกคำจากตัวบท');
   const question = {
@@ -318,6 +323,39 @@ const normalizePhrase = word => canonicalAnswer(word).replace(/\s/gu, '')
   .replace(/[๐-๙]/gu, digit => digit.charCodeAt(0) - 0x0e50);
 const normalizeArticle = value => normalizePhrase(value).replace(/^(?:มาตรา|ม\.|ข้อ)/u, '');
 
+const reviewNotes = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*{1,3})?(?:@เฉลย(?=\s|$)|[“"].*? — |(?:มาตรา|ม\.|ข้อ)\s*[๐-๙\d][^\n]*(?:—\s*สรุป|สรุปสั้นทบทวน)|(?:[๐-๙\d]+[.)][ \t]*)?(?:เจตนารมณ์|คำอธิบาย|อธิบายเพิ่มเติม|สรุป|จำง่าย|ความหมายอย่างง่าย|ทำไมต้องมี|หมายเหตุ|ตัวอย่างที่พบบ่อย|แนวทางปฏิบัติ|ตาย-นอก-ทรัพย์)|[💡📌📜📝🎯🔎⚙]\uFE0F?)/mu;
+const inlineReferences = /((?:มาตรา|ม\.|ข้อ)\s*)([\d๐-๙]+(?:\s*\/\s*[\d๐-๙]+)*(?:\s*(?:ทวิ|ตรี|จัตวา|เบญจ))?)(?![\d๐-๙/])/gu;
+
+function hiddenPrompt(section, question) {
+  const noteStart = section.text.search(reviewNotes);
+  const blanks = question.blanks ?? [question];
+  const answers = [...new Set(blanks.map(blank => blank.answer))].sort((a, b) => b.length - a.length);
+  const article = question.articleNumber ? normalizeArticle(question.articleNumber) : null;
+  let cursor = 0;
+  function visible(part) {
+    const content = noteStart < 0 ? part : part.slice(0, Math.max(0, noteStart - cursor));
+    const masked = article ? content.replace(inlineReferences, (reference, prefix, number) =>
+      normalizeArticle(number) === article ? prefix + '‹…›' : reference) : content;
+    return answers.reduce((value, answer) => {
+      if (/^[๐-๙\d]+$/u.test(answer)) {
+        const numeral = new RegExp('(?<![๐-๙\\d])' + [...normalizePhrase(answer)].map(digit =>
+          '[' + digit + String.fromCharCode(0x0e50 + Number(digit)) + ']').join('') + '(?![๐-๙\\d])', 'gu');
+        return value.replace(numeral, '‹…›');
+      }
+      if (getWords(answer).length <= 1) {
+        return [...segmenter.segment(value)].map(part => part.segment === answer ? '‹…›' : part.segment).join('');
+      }
+      return value.replaceAll(answer, '‹…›');
+    }, masked);
+  }
+  const before = blanks.map(blank => {
+    const text = visible(blank.before);
+    cursor += blank.before.length + blank.answer.length;
+    return text;
+  });
+  return { before, after: visible(question.after).trimEnd() };
+}
+
 export function act(room, token, data, now = Date.now()) {
   const player = room.players.find(item => item.token && item.token === token);
   if (!player) fail('กรุณาเข้าห้องก่อน', 403);
@@ -416,6 +454,7 @@ export function roomView(room, token, now = Date.now()) {
   const review = phase === 'review';
   const pendingWinner = question?.endsAt && !review ? question.winner : null;
   const keywordScoring = Boolean(question?.hint || question?.blanks);
+  const prompt = me && keywordScoring && phase === 'question' ? hiddenPrompt(section, question) : null;
   const highScore = Math.max(...room.players.map(player => player.score));
   return {
     title: room.title, phase, index: room.index, serverNow: now,
@@ -425,12 +464,14 @@ export function roomView(room, token, now = Date.now()) {
       score: score - (review ? 0 : (question?.points?.[id] ?? Number(id === pendingWinner))), joined: Boolean(key),
       submitted: me && question && (phase === 'question' || review) ? Object.hasOwn(question.attempts, id) : undefined })),
     timing: me && question?.endsAt ? { startsAt: question.startsAt, endsAt: question.endsAt } : undefined,
-    titleOfSection: me && phase !== 'lobby' && phase !== 'countdown' && !(question?.articleNumber && !review) ? section?.title : undefined,
+    titleOfSection: me && phase !== 'lobby' && phase !== 'countdown' && !(keywordScoring && !review) ? section?.title : undefined,
     sectionTopic: me && review ? section?.topic : undefined,
     draft: host && room.phase === 'prepare' ? { text: section.text, words: getWords(section.text) } : undefined,
     question: question && me && phase !== 'countdown' ? {
-      id: question.id, before: question.before, after: question.after, options: question.options, hint: question.hint,
-      blanks: question.blanks?.map(({ before, hint, answer }) => ({ before, hint, answer: review ? answer : undefined })),
+      id: question.id, before: question.blanks ? undefined : (prompt?.before[0] ?? question.before),
+      after: prompt?.after ?? question.after, options: question.options, hint: question.hint,
+      blanks: question.blanks?.map(({ before, hint, answer }, i) =>
+        ({ before: prompt?.before[i] ?? before, hint, answer: review ? answer : undefined })),
       submitted: Object.hasOwn(question.attempts, me.id),
       askArticle: Boolean(question.articleNumber),
       articleLabel: question.articleLabel,
