@@ -366,6 +366,11 @@ export function act(room, token, data, now = Date.now()) {
     if (phase === 'countdown') fail('รอให้เริ่มข้อนี้ก่อน', 409);
     if (phase !== 'question' || question.id !== data.question) fail('ข้อนี้จบแล้ว', 409);
     if (Object.hasOwn(question.attempts, player.id)) fail('คุณตอบข้อนี้แล้ว', 409);
+    const useCard = data.confidenceCard === true;
+    const keywordScoring = Boolean(question.blanks || question.hint);
+    if (useCard && (!keywordScoring || !question.articleNumber || player.confidenceCardUsed)) {
+      fail('ใช้ไพ่มั่นใจกับข้อนี้ไม่ได้', 409);
+    }
     const validWord = word => typeof word === 'string' && word.length <= 500;
     const article = data.article ?? '';
     if (question.articleNumber && (typeof article !== 'string' || article.length > 40)) fail('เลขมาตราไม่ถูกต้อง');
@@ -393,7 +398,8 @@ export function act(room, token, data, now = Date.now()) {
       }
     }
     const points = keywordPoints + articlePoints;
-    const correct = points > 0;
+    const fullCorrect = keywordPoints === checks.length && (!question.articleNumber || articlePoints === 2);
+    const correct = useCard ? fullCorrect : points > 0;
     question.attempts[player.id] = correct;
     if (question.endsAt > now + 15000 && room.players.length > 1 &&
         room.players.filter(({ id }) => !Object.hasOwn(question.attempts, id)).length === 1) {
@@ -406,19 +412,25 @@ export function act(room, token, data, now = Date.now()) {
       question.articleChecks ??= {};
       question.articleChecks[player.id] = !hasArticle ? 'blank' : articlePoints ? 'correct' : 'wrong';
     }
-    if (question.blanks || question.hint) {
+    if (keywordScoring) {
       const halfway = question.startsAt + ((question.originalEndsAt ?? question.endsAt) - question.startsAt) / 2;
-      const speedBonus = keywordPoints === checks.length && (!question.articleNumber || articlePoints === 2) &&
-        now <= halfway ? 1 : 0;
+      const speedBonus = fullCorrect && now <= halfway ? 1 : 0;
+      let earned = points + speedBonus;
+      if (useCard) {
+        player.confidenceCardUsed = true;
+        question.confidenceCards ??= {};
+        question.confidenceCards[player.id] = { failed: !fullCorrect, bonus: fullCorrect ? points : 0 };
+        earned = fullCorrect ? earned + points : 0;
+      }
       question.points ??= {};
-      question.points[player.id] = points + speedBonus;
+      question.points[player.id] = earned;
       question.speedBonuses ??= {};
       question.speedBonuses[player.id] = speedBonus;
       if (question.articleNumber) {
         question.articlePoints ??= {};
         question.articlePoints[player.id] = articlePoints;
       }
-      player.score += points + speedBonus;
+      player.score += earned;
       return;
     }
     if (correct && !question.winner) {
@@ -468,7 +480,8 @@ export function roomView(room, token, now = Date.now()) {
     players: room.players.map(({ id, name, score, token: key }) => ({ id, name,
       score: score - (review ? 0 : (question?.points?.[id] ?? Number(id === pendingWinner))), joined: Boolean(key),
       submitted: me && question && (phase === 'question' || review) ? Object.hasOwn(question.attempts, id) : undefined })),
-    timing: me && question?.endsAt ? { startsAt: question.startsAt, endsAt: question.endsAt } : undefined,
+    timing: me && question?.endsAt ? { startsAt: question.startsAt, endsAt: question.endsAt,
+      lastPlayerCountdown: phase === 'question' && Boolean(question.originalEndsAt) } : undefined,
     titleOfSection: me && phase !== 'lobby' && phase !== 'countdown' && !(keywordScoring && !review) ? section?.title : undefined,
     sectionTopic: me && review ? section?.topic : undefined,
     draft: host && room.phase === 'prepare' ? { text: section.text, words: getWords(section.text) } : undefined,
@@ -479,6 +492,9 @@ export function roomView(room, token, now = Date.now()) {
         ({ before: prompt?.before[i] ?? before, hint, answer: review ? answer : undefined })),
       submitted: Object.hasOwn(question.attempts, me.id),
       askArticle: Boolean(question.articleNumber),
+      canUseConfidenceCard: phase === 'question' && keywordScoring && Boolean(question.articleNumber) &&
+        !me.confidenceCardUsed && !Object.hasOwn(question.attempts, me.id),
+      confidenceCard: review ? question.confidenceCards?.[me.id] : undefined,
       articleLabel: question.articleLabel,
       study: review ? {
         checks: question.answerChecks?.[me.id] ?? (question.blanks ?? [question]).map(() =>
