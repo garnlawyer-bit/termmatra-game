@@ -335,7 +335,7 @@ function hiddenPrompt(section, question) {
   function visible(part) {
     const content = noteStart < 0 ? part : part.slice(0, Math.max(0, noteStart - cursor));
     const masked = article ? content.replace(inlineReferences, (reference, prefix, number) =>
-      normalizeArticle(number) === article ? prefix + '‹…›' : reference) : content;
+      normalizeArticle(number) === article ? prefix + '‹#›' : reference) : content;
     return answers.reduce((value, answer) => {
       if (/^[๐-๙\d]+$/u.test(answer)) {
         const numeral = new RegExp('(?<![๐-๙\\d])' + [...normalizePhrase(answer)].map(digit =>
