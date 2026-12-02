@@ -395,6 +395,11 @@ export function act(room, token, data, now = Date.now()) {
     const points = keywordPoints + articlePoints;
     const correct = points > 0;
     question.attempts[player.id] = correct;
+    if (question.endsAt > now + 15000 && room.players.length > 1 &&
+        room.players.filter(({ id }) => !Object.hasOwn(question.attempts, id)).length === 1) {
+      question.originalEndsAt ??= question.endsAt;
+      question.endsAt = now + 15000;
+    }
     question.answerChecks ??= {};
     question.answerChecks[player.id] = checks;
     if (question.articleNumber) {
@@ -402,7 +407,7 @@ export function act(room, token, data, now = Date.now()) {
       question.articleChecks[player.id] = !hasArticle ? 'blank' : articlePoints ? 'correct' : 'wrong';
     }
     if (question.blanks || question.hint) {
-      const halfway = question.startsAt + (question.endsAt - question.startsAt) / 2;
+      const halfway = question.startsAt + ((question.originalEndsAt ?? question.endsAt) - question.startsAt) / 2;
       const speedBonus = keywordPoints === checks.length && (!question.articleNumber || articlePoints === 2) &&
         now <= halfway ? 1 : 0;
       question.points ??= {};
