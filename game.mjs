@@ -1,4 +1,9 @@
 const confidenceCardLimit = 3;
+function availableConfidenceCards(player) {
+  const used = player.confidenceCardIndexes ??
+    Array.from({ length: player.confidenceCardsUsed ?? Number(Boolean(player.confidenceCardUsed)) }, (_, index) => index);
+  return Array.from({ length: confidenceCardLimit }, (_, index) => index).filter(index => !used.includes(index));
+}
 const divisionIds = ['one', 'two', 'three', 'four', 'five', 'six'];
 const criminalPartNames = ['บทบัญญัติทั่วไป', 'ความผิด', 'ลหุโทษ'];
 const criminalOffences = [
@@ -369,8 +374,9 @@ export function act(room, token, data, now = Date.now()) {
     if (Object.hasOwn(question.attempts, player.id)) fail('คุณตอบข้อนี้แล้ว', 409);
     const useCard = data.confidenceCard === true;
     const keywordScoring = Boolean(question.blanks || question.hint);
-    const cardsUsed = player.confidenceCardsUsed ?? Number(Boolean(player.confidenceCardUsed));
-    if (useCard && (!keywordScoring || !question.articleNumber || cardsUsed >= confidenceCardLimit)) {
+    const availableCards = useCard ? availableConfidenceCards(player) : [];
+    const cardIndex = data.confidenceCardIndex ?? availableCards[0];
+    if (useCard && (!keywordScoring || !question.articleNumber || !availableCards.includes(cardIndex))) {
       fail('ใช้ไพ่มั่นใจกับข้อนี้ไม่ได้', 409);
     }
     const validWord = word => typeof word === 'string' && word.length <= 500;
@@ -419,7 +425,9 @@ export function act(room, token, data, now = Date.now()) {
       const speedBonus = fullCorrect && now <= halfway ? 1 : 0;
       let earned = points + speedBonus;
       if (useCard) {
-        player.confidenceCardsUsed = cardsUsed + 1;
+        player.confidenceCardIndexes = [...Array(confidenceCardLimit).keys()]
+          .filter(index => index === cardIndex || !availableCards.includes(index));
+        player.confidenceCardsUsed = confidenceCardLimit - availableCards.length + 1;
         question.confidenceCards ??= {};
         question.confidenceCards[player.id] = { failed: !fullCorrect, bonus: fullCorrect ? points : 0 };
         earned = fullCorrect ? earned + points : 0;
@@ -473,7 +481,7 @@ export function roomView(room, token, now = Date.now()) {
   const review = phase === 'review';
   const pendingWinner = question?.endsAt && !review ? question.winner : null;
   const keywordScoring = Boolean(question?.hint || question?.blanks);
-  const cardsRemaining = me ? confidenceCardLimit - (me.confidenceCardsUsed ?? Number(Boolean(me.confidenceCardUsed))) : 0;
+  const availableCards = me && keywordScoring && question.articleNumber ? availableConfidenceCards(me) : undefined;
   const prompt = me && keywordScoring && phase === 'question' ? hiddenPrompt(section, question) : null;
   const highScore = Math.max(...room.players.map(player => player.score));
   return {
@@ -496,8 +504,9 @@ export function roomView(room, token, now = Date.now()) {
       submitted: Object.hasOwn(question.attempts, me.id),
       askArticle: Boolean(question.articleNumber),
       canUseConfidenceCard: phase === 'question' && keywordScoring && Boolean(question.articleNumber) &&
-        cardsRemaining > 0 && !Object.hasOwn(question.attempts, me.id),
-      confidenceCardsRemaining: keywordScoring && question.articleNumber ? cardsRemaining : undefined,
+        availableCards.length > 0 && !Object.hasOwn(question.attempts, me.id),
+      confidenceCardsRemaining: availableCards?.length,
+      confidenceCardIndexes: availableCards,
       confidenceCard: review ? question.confidenceCards?.[me.id] : undefined,
       articleLabel: question.articleLabel,
       study: review ? {
