@@ -190,8 +190,7 @@ function vowelHint(word) {
 }
 
 export function makeQuestion(section, selectedOffset, typed = false) {
-  const noteStart = typed ? section.text.search(reviewNotes) : -1;
-  const textEnd = noteStart < 0 ? section.text.length : noteStart;
+  const textEnd = statutoryTextEnd(section.text);
   const inBody = ({ offset, word }) => offset + word.length <= textEnd;
   const keywords = typed && selectedOffset === undefined ? section.keywords?.filter(inBody) ?? [] : [];
   if (keywords.length > 1) {
@@ -330,36 +329,9 @@ const normalizePhrase = word => canonicalAnswer(word).replace(/\s/gu, '')
 const normalizeArticle = value => normalizePhrase(value).replace(/^(?:มาตรา|ม\.|ข้อ)/u, '');
 
 const reviewNotes = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*{1,3})?(?:@เฉลย(?=\s|$)|[“"].*? — |(?:มาตรา|ม\.|ข้อ)\s*[๐-๙\d][^\n]*(?:—\s*สรุป|สรุปสั้นทบทวน)|(?:[๐-๙\d]+[.)][ \t]*)?(?:เจตนารมณ์|คำอธิบาย|อธิบายเพิ่มเติม|สรุป|จำง่าย|ความหมายอย่างง่าย|ทำไมต้องมี|หมายเหตุ|ตัวอย่างที่พบบ่อย|แนวทางปฏิบัติ|ตาย-นอก-ทรัพย์)|[💡📌📜📝🎯🔎⚙]\uFE0F?)/mu;
-const inlineReferences = /((?:มาตรา|ม\.|ข้อ)\s*)([\d๐-๙]+(?:\s*\/\s*[\d๐-๙]+)*(?:\s*(?:ทวิ|ตรี|จัตวา|เบญจ))?)(?![\d๐-๙/])/gu;
-
-function hiddenPrompt(section, question) {
-  const noteStart = section.text.search(reviewNotes);
-  const blanks = question.blanks ?? [question];
-  const answers = [...new Set(blanks.map(blank => blank.answer))].sort((a, b) => b.length - a.length);
-  const article = question.articleNumber ? normalizeArticle(question.articleNumber) : null;
-  let cursor = 0;
-  function visible(part) {
-    const content = noteStart < 0 ? part : part.slice(0, Math.max(0, noteStart - cursor));
-    const masked = article ? content.replace(inlineReferences, (reference, prefix, number) =>
-      normalizeArticle(number) === article ? prefix + '‹#›' : reference) : content;
-    return answers.reduce((value, answer) => {
-      if (/^[๐-๙\d]+$/u.test(answer)) {
-        const numeral = new RegExp('(?<![๐-๙\\d])' + [...normalizePhrase(answer)].map(digit =>
-          '[' + digit + String.fromCharCode(0x0e50 + Number(digit)) + ']').join('') + '(?![๐-๙\\d])', 'gu');
-        return value.replace(numeral, '‹…›');
-      }
-      if (getWords(answer).length <= 1) {
-        return [...segmenter.segment(value)].map(part => part.segment === answer ? '‹…›' : part.segment).join('');
-      }
-      return value.replaceAll(answer, '‹…›');
-    }, masked);
-  }
-  const before = blanks.map(blank => {
-    const text = visible(blank.before);
-    cursor += blank.before.length + blank.answer.length;
-    return text;
-  });
-  return { before, after: visible(question.after).trimEnd() };
+function statutoryTextEnd(text) {
+  const noteStart = text.search(reviewNotes);
+  return noteStart < 0 ? text.length : noteStart;
 }
 
 export function act(room, token, data, now = Date.now()) {
@@ -482,7 +454,8 @@ export function roomView(room, token, now = Date.now()) {
   const pendingWinner = question?.endsAt && !review ? question.winner : null;
   const keywordScoring = Boolean(question?.hint || question?.blanks);
   const availableCards = me && keywordScoring && question.articleNumber ? availableConfidenceCards(me) : undefined;
-  const prompt = me && keywordScoring && phase === 'question' ? hiddenPrompt(section, question) : null;
+  const textEnd = me && (question || host && phase === 'prepare') ? statutoryTextEnd(section.text) : 0;
+  const draftText = host && phase === 'prepare' ? section.text.slice(0, textEnd) : undefined;
   const highScore = Math.max(...room.players.map(player => player.score));
   return {
     title: room.title, phase, index: room.index, serverNow: now,
@@ -495,12 +468,13 @@ export function roomView(room, token, now = Date.now()) {
       lastPlayerCountdown: phase === 'question' && Boolean(question.originalEndsAt) } : undefined,
     titleOfSection: me && phase !== 'lobby' && phase !== 'countdown' && !(keywordScoring && !review) ? section?.title : undefined,
     sectionTopic: me && review ? section?.topic : undefined,
-    draft: host && room.phase === 'prepare' ? { text: section.text, words: getWords(section.text) } : undefined,
+    draft: draftText === undefined ? undefined : { text: draftText, words: getWords(draftText) },
     question: question && me && phase !== 'countdown' ? {
-      id: question.id, before: question.blanks ? undefined : (prompt?.before[0] ?? question.before),
-      after: prompt?.after ?? question.after, options: question.options, hint: question.hint,
-      blanks: question.blanks?.map(({ before, hint, answer }, i) =>
-        ({ before: prompt?.before[i] ?? before, hint, answer: review ? answer : undefined })),
+      id: question.id, before: question.blanks ? undefined : question.before,
+      after: review ? question.after : question.after.slice(0, Math.max(0, question.after.length - (section.text.length - textEnd))),
+      options: question.options, hint: question.hint,
+      blanks: question.blanks?.map(({ before, hint, answer }) =>
+        ({ before, hint, answer: review ? answer : undefined })),
       submitted: Object.hasOwn(question.attempts, me.id),
       askArticle: Boolean(question.articleNumber),
       canUseConfidenceCard: phase === 'question' && keywordScoring && Boolean(question.articleNumber) &&
