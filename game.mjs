@@ -340,6 +340,18 @@ export function act(room, token, data, now = Date.now()) {
   const host = player === room.players[0];
   const question = room.question;
   const phase = phaseAt(room, now);
+  if (data.action === 'vowelCard') {
+    if (phase !== 'question' || question.id !== data.question || room.mode !== 'type' ||
+        room.index + 1 >= room.sections.length || player.vowelCardRound === room.index) {
+      fail('ใช้ไพ่สระกับข้อนี้ไม่ได้', 409);
+    }
+    const target = room.players.find(item => item.id === data.target && item.token && item !== player);
+    if (!target) fail('กรุณาเลือกผู้เล่นคนอื่น', 400);
+    player.vowelCardRound = room.index;
+    player.vowelCardTarget = target.id;
+    target.vowelOnlyRound = room.index + 1;
+    return;
+  }
   if (data.action === 'answer') {
     if (phase === 'countdown') fail('รอให้เริ่มข้อนี้ก่อน', 409);
     if (phase !== 'question' || question.id !== data.question) fail('ข้อนี้จบแล้ว', 409);
@@ -453,6 +465,7 @@ export function roomView(room, token, now = Date.now()) {
   const review = phase === 'review';
   const pendingWinner = question?.endsAt && !review ? question.winner : null;
   const keywordScoring = Boolean(question?.hint || question?.blanks);
+  const vowelOnly = me && phase === 'question' && me.vowelOnlyRound === room.index;
   const availableCards = me && keywordScoring && question.articleNumber ? availableConfidenceCards(me) : undefined;
   const textEnd = me && (question || host && phase === 'prepare') ? statutoryTextEnd(section.text) : 0;
   const draftText = host && phase === 'prepare' ? section.text.slice(0, textEnd) : undefined;
@@ -472,9 +485,13 @@ export function roomView(room, token, now = Date.now()) {
     question: question && me && phase !== 'countdown' ? {
       id: question.id, before: question.blanks ? undefined : question.before,
       after: review ? question.after : question.after.slice(0, Math.max(0, question.after.length - (section.text.length - textEnd))),
-      options: question.options, hint: question.hint,
+      options: question.options, hint: vowelOnly && question.hint ? vowelHint(question.answer) : question.hint,
       blanks: question.blanks?.map(({ before, hint, answer }) =>
-        ({ before, hint, answer: review ? answer : undefined })),
+        ({ before, hint: vowelOnly ? vowelHint(answer) : hint, answer: review ? answer : undefined })),
+      vowelOnly: Boolean(vowelOnly),
+      canUseVowelCard: phase === 'question' && room.mode === 'type' && room.index + 1 < room.sections.length &&
+        me.vowelCardRound !== room.index && room.players.some(item => item.token && item !== me),
+      vowelCardTarget: me.vowelCardRound === room.index ? me.vowelCardTarget : undefined,
       submitted: Object.hasOwn(question.attempts, me.id),
       askArticle: Boolean(question.articleNumber),
       canUseConfidenceCard: phase === 'question' && keywordScoring && Boolean(question.articleNumber) &&
