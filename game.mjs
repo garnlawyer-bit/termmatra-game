@@ -479,6 +479,7 @@ export function roomView(room, token, now = Date.now()) {
       submitted: me && question && (phase === 'question' || review) ? Object.hasOwn(question.attempts, id) : undefined })),
     timing: me && question?.endsAt ? { startsAt: question.startsAt, endsAt: question.endsAt,
       lastPlayerCountdown: phase === 'question' && Boolean(question.originalEndsAt) } : undefined,
+    vowelIncoming: Boolean(me && phase === 'countdown' && me.vowelOnlyRound === room.index) || undefined,
     titleOfSection: me && phase !== 'lobby' && phase !== 'countdown' && !(keywordScoring && !review) ? section?.title : undefined,
     sectionTopic: me && review ? section?.topic : undefined,
     draft: draftText === undefined ? undefined : { text: draftText, words: getWords(draftText) },
@@ -498,6 +499,7 @@ export function roomView(room, token, now = Date.now()) {
         availableCards.length > 0 && !Object.hasOwn(question.attempts, me.id),
       confidenceCardsRemaining: availableCards?.length,
       confidenceCardIndexes: availableCards,
+      confidencePlayed: !review && Boolean(question.confidenceCards?.[me.id]),
       confidenceCard: review ? question.confidenceCards?.[me.id] : undefined,
       articleLabel: question.articleLabel,
       study: review ? {
