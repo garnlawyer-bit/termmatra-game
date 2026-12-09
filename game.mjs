@@ -445,6 +445,12 @@ export function act(room, token, data, now = Date.now()) {
   if (!host) fail('เฉพาะเจ้าห้องทำรายการนี้ได้', 403);
   if (data.action === 'start' && room.phase === 'lobby') {
     if (room.players.some(item => !item.token)) fail('รอให้ผู้เล่นเข้าครบตามจำนวนที่ตั้งไว้');
+    if (data.randomOrder === true && room.sections.length > 1) {
+      const ordered = room.sections;
+      const shuffled = shuffle([...ordered]);
+      if (shuffled.every((section, index) => section === ordered[index])) shuffled.push(shuffled.shift());
+      room.sections = shuffled;
+    }
     openQuestion(room, now);
   } else if (data.action === 'reveal' && room.phase === 'prepare' && data.index === room.index) {
     if (!Number.isInteger(data.offset)) fail('กรุณาเลือกคำก่อน');
