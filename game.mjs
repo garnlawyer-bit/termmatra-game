@@ -336,6 +336,18 @@ function statutoryTextEnd(text) {
   return noteStart < 0 ? text.length : noteStart;
 }
 
+function matchesBlankInContext(word, answer, before, after) {
+  const submitted = normalizePhrase(word);
+  const expected = normalizePhrase(answer);
+  if (submitted.length <= expected.length) return false;
+  const left = normalizePhrase(before);
+  const right = normalizePhrase(after);
+  for (let offset = submitted.indexOf(expected); offset >= 0; offset = submitted.indexOf(expected, offset + 1)) {
+    if (left.endsWith(submitted.slice(0, offset)) && right.startsWith(submitted.slice(offset + expected.length))) return true;
+  }
+  return false;
+}
+
 export function act(room, token, data, now = Date.now()) {
   const player = room.players.find(item => item.token && item.token === token);
   if (!player) fail('กรุณาเข้าห้องก่อน', 403);
@@ -380,11 +392,17 @@ export function act(room, token, data, now = Date.now()) {
     } else if (!validWord(data.word ?? '') || !(hasArticle || data.word?.trim())) fail('กรุณาใส่คำตอบ');
     if (question.options && !question.options.includes(data.word)) fail('กรุณาเลือกคำจากตัวเลือก');
     const normalize = question.phrase || question.hint?.[0]?.plain ? normalizePhrase : canonicalAnswer;
-    const wordCheck = (word, answer, normalizeWord) =>
-      !word.trim() ? 'blank' : normalizeWord(word) === normalizeWord(answer) ? 'correct' : 'wrong';
-    const checks = question.blanks
-      ? question.blanks.map(({ answer }, index) => wordCheck(answers[index], answer, normalizePhrase))
-      : [wordCheck(data.word ?? '', question.answer, normalize)];
+    const sectionText = room.sections[room.index].text;
+    const notesLength = sectionText.length - statutoryTextEnd(sectionText);
+    const afterLastBlank = question.after.slice(0, Math.max(0, question.after.length - notesLength));
+    const checks = (question.blanks ?? [question]).map(({ answer, before }, index) => {
+      const word = question.blanks ? answers[index] : data.word ?? '';
+      if (!word.trim()) return 'blank';
+      const normalizeWord = question.blanks ? normalizePhrase : normalize;
+      const after = question.blanks?.[index + 1]?.before ?? afterLastBlank;
+      return normalizeWord(word) === normalizeWord(answer) ||
+        (keywordScoring && matchesBlankInContext(word, answer, before, after)) ? 'correct' : 'wrong';
+    });
     const keywordPoints = checks.filter(check => check === 'correct').length;
     let articlePoints = 0;
     if (hasArticle) {
