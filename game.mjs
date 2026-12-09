@@ -417,9 +417,11 @@ export function act(room, token, data, now = Date.now()) {
     const fullCorrect = keywordPoints === checks.length && (!question.articleNumber || articlePoints === 2);
     const correct = useCard ? fullCorrect : points > 0;
     question.attempts[player.id] = correct;
-    if (question.endsAt > now + 15000 && room.players.length > 1 &&
-        room.players.filter(({ id }) => !Object.hasOwn(question.attempts, id)).length === 1) {
-      question.originalEndsAt ??= question.endsAt;
+    const playerCount = room.players.length;
+    const rushThreshold = Math.min(2, playerCount - 1);
+    if (playerCount > 1 && !question.originalEndsAt && question.endsAt > now + 15000 &&
+        Object.keys(question.attempts).length === rushThreshold) {
+      question.originalEndsAt = question.endsAt;
       question.endsAt = now + 15000;
     }
     question.answerChecks ??= {};
